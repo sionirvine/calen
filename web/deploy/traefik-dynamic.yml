@@ -1,0 +1,17 @@
+# For Traefik's file provider, when Traefik doesn't read container labels.
+# Change the entry point, the certificate resolver and the address to yours.
+http:
+  routers:
+    calen:
+      rule: Host(`calen.felixadr.com`)
+      entryPoints: [websecure]
+      service: calen
+      tls:
+        certResolver: letsencrypt
+  services:
+    calen:
+      loadBalancer:
+        servers:
+          # 127.0.0.1 works when Traefik runs directly on the host. In a
+          # container on the same network, use http://calen-web:8080
+          - url: http://127.0.0.1:8080

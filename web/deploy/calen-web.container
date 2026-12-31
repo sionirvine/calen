@@ -1,0 +1,56 @@
+# Podman Quadlet: systemd runs Calen Web from this file. See web/README.md.
+#   as root:       /etc/containers/systemd/calen-web.container
+#   as your user:  ~/.config/containers/systemd/calen-web.container
+
+[Unit]
+Description=Calen Web
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=calen-web
+Image=ghcr.io/sionirvine/calen-web:latest
+AutoUpdate=registry
+
+Environment=CALEN_BASE_URL=https://calen.felixadr.com
+# Who may sign in: a code is mailed to these addresses. Separate them with commas.
+Environment=CALEN_EMAILS=you@example.com
+# The mail server that sends the codes. Port 465 uses TLS, others STARTTLS.
+Environment=CALEN_SMTP_HOST=smtp.example.com
+Environment=CALEN_SMTP_PORT=587
+Environment=CALEN_SMTP_USER=you@example.com
+Secret=calen_smtp_password,uid=65532,mode=0400
+Secret=calen_key,uid=65532,mode=0400
+Volume=calen-data:/data:U
+
+# For a tunnel or proxy running on this machine. Only this machine can reach it.
+PublishPort=127.0.0.1:8080:8080
+
+# For Traefik in a container: put both on the same network, and set the names
+# of your HTTPS entry point and certificate resolver.
+#Network=traefik
+Label=traefik.enable=true
+Label=traefik.http.routers.calen.rule=Host(`calen.felixadr.com`)
+Label=traefik.http.routers.calen.entrypoints=websecure
+Label=traefik.http.routers.calen.tls=true
+#Label=traefik.http.routers.calen.tls.certresolver=letsencrypt
+Label=traefik.http.services.calen.loadbalancer.server.port=8080
+
+HealthCmd=CMD /calen-web healthcheck
+HealthInterval=1m
+HealthStartPeriod=20s
+HealthRetries=3
+HealthOnFailure=kill
+
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+RestartSec=5
+# The first start downloads the image.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target default.target
