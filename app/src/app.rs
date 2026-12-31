@@ -613,7 +613,7 @@ impl App {
                 ev.url = fields.url.clone();
                 ev.description = fields.description.clone();
                 calen_core::notes::set_images(&mut ev, &fields.images);
-                ev.alarms = fields.alarms.clone();
+                ev.alarms = fields.alarms.clone().unwrap_or_default();
                 ev.rrule = fields.rrule.clone().flatten();
                 ev.geo = fields.geo;
                 let mut obj = CalendarObject::new(ev);
