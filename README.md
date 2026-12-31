@@ -89,6 +89,12 @@ A fast, native calendar for Windows and Linux (macOS planned), written in Rust w
 - **AppImage**: `Calen-x86_64.AppImage` runs on glibc 2.35+ (Ubuntu 22.04, Debian 12) and
   updates itself.
 
+## Calen Web
+
+[`web/`](web/README.md) is Calen for the browser: the same calendar on your own server, with a
+phone layout, image drop and push reminders. It's a small Go program in a container and syncs
+with the same CalDAV server as the desktop app.
+
 ## Memory
 
 Calen draws with the CPU renderer by default, which keeps it small: about 13 MB
@@ -208,4 +214,5 @@ crates/calen-store   SQLite cache + pending-ops queue + settings
 crates/calen-sync    CalDAV client and sync engine
 crates/calen-images  image hosts (img.felixadr.com, ImgBB, S3 SigV4), thumbnails
 app/                 iced UI, tray/notifications/DND per OS (app/src/platform), updater
+web/                 Calen Web, a Go server with its own page (see web/README.md)
 ```

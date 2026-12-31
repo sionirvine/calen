@@ -5,3 +5,5 @@
 /.flatpak-builder/
 /build-dir/
 /repo/
+/web/calen-web
+/web/calen-web.exe
