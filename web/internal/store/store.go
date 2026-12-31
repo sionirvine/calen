@@ -488,6 +488,9 @@ func (s *Store) DeleteSession(hash string) error {
 
 func (s *Store) DeleteAllSessions() error { return s.exec("DELETE FROM sessions") }
 
+// DeleteAllPushSubs stops reminders on every device.
+func (s *Store) DeleteAllPushSubs() error { return s.exec("DELETE FROM push_subs") }
+
 // ---------- alerts ----------
 
 // ClaimAlarm returns true the first time it is called for key.

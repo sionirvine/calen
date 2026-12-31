@@ -2,6 +2,7 @@
 import { html, useRef, useLayoutEffect, DAYS, MONTHS, dayOf, dayOfMonth, month, year, mon3, wd3, weekday, firstOfMonth, fmtDate, fmtTime, openURL } from './lib.js';
 import { S, update, key, today, lastDay, firstDay, go, shiftMini, show, openEvent, openQuick, setVisible, setSettings, quiet } from './state.js';
 import { openMenu, dots } from './grid.js';
+import { signOut } from './dialogs.js';
 import { Icon } from './icons.js';
 
 function MiniMonth() {
@@ -80,5 +81,6 @@ export function Sidebar() {
       <span class="grow"></span>
       <button class="ghost" onClick=${() => update({ showCalendars: !S.showCalendars })}>${S.showCalendars ? 'Agenda' : 'Calendars'} <${Icon} name="chevron_down" size=${12}/></button>
       <button class="ghost" title="Settings (Ctrl+,)" aria-label="Settings" onClick=${() => update({ dialog: 'settings', drawer: false })}><${Icon} name="settings" size=${15}/></button>
+      <button class="ghost" title="Sign out" aria-label="Sign out" onClick=${() => signOut(false)}><${Icon} name="sign_out" size=${15}/></button>
     </div></aside>`;
 }

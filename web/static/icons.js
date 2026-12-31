@@ -25,6 +25,7 @@ const paths = {
   sidebar: html`<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>`,
   menu: html`<path d="M4 6h16M4 12h16M4 18h16"/>`,
   undo: html`<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>`,
+  sign_out: html`<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/>`,
   external: html`<path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>`,
 };
 

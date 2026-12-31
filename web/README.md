@@ -90,8 +90,10 @@ Two things to know:
 - A code works once, for 10 minutes, for 3 tries, and only in the browser that asked for it.
 - One visitor can ask for 5 codes in 15 minutes, and one address gets at most 6 an hour.
   Someone who knows your address could use those up and keep you from signing in for a while.
-- You stay signed in for 90 days after your last visit. *Settings → Sign out everywhere* ends
-  that on all devices, and taking an address off the list ends it for that address.
+- You stay signed in, also after closing the browser and after updates, until you sign out or
+  don't visit for 400 days, the longest browsers allow. The sign-out button is at the bottom
+  of the sidebar. *Settings → Sign out everywhere* also covers a lost phone, and stops its
+  reminders. Taking an address off the list signs it out too.
 - Whoever can read your mail can sign in, so protect that account with two-step verification.
 - If your mail provider offers app passwords, use one for `calen_smtp_password`, so your main
   password isn't on the server.

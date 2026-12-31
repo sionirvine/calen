@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -305,6 +306,47 @@ func TestRemovedAddressIsSignedOut(t *testing.T) {
 	delete(c.srv.allowed, testEmail)
 	if got := c.call("GET", "/api/bootstrap", nil, nil); got != 401 {
 		t.Error("still signed in:", got)
+	}
+}
+
+func TestStaysSignedIn(t *testing.T) {
+	c := start(t)
+	c.signIn()
+	u, _ := url.Parse(c.url)
+	h := tokenHash(c.http.Jar.Cookies(u)[0].Value)
+	year := 365 * 24 * time.Hour
+	if _, exp := c.st.Session(h); time.Until(exp) < year {
+		t.Error("ends", exp)
+	}
+	// A visit after a long break starts the time anew, here and in the browser.
+	c.st.AddSession(h, testEmail, time.Now().Add(time.Hour))
+	resp, err := c.http.Get(c.url + "/api/bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if _, exp := c.st.Session(h); time.Until(exp) < year {
+		t.Error("not renewed:", exp)
+	}
+	if k := resp.Cookies(); len(k) != 1 || k[0].MaxAge != 400*24*3600 || !k[0].HttpOnly {
+		t.Errorf("cookie: %v", k)
+	}
+}
+
+func TestSignOutEverywhere(t *testing.T) {
+	c := start(t)
+	c.signIn()
+	phone := c.http.Jar
+	c.http.Jar, _ = cookiejar.New(nil)
+	c.signIn()
+	c.st.AddPushSub("https://push.example.com/1", "{}")
+	c.ok("POST", "/api/logout", m{"everywhere": true}, nil)
+	c.http.Jar = phone
+	if got := c.call("GET", "/api/bootstrap", nil, nil); got != 401 {
+		t.Error("the other device is still signed in:", got)
+	}
+	if subs, _ := c.st.PushSubs(); len(subs) != 0 {
+		t.Error("the other device still gets reminders")
 	}
 }
 

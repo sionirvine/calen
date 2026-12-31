@@ -130,7 +130,11 @@ async function removeAccount(a) {
   const ok = await ask('Remove this account?', `${a.name} (${a.username}) is disconnected and its events disappear from here. They stay on the server, except changes that haven't been synced yet.`, [{ label: 'Remove', value: true, danger: true }]);
   if (ok) api('DELETE', `accounts?id=${a.id}`).catch(fail);
 }
-async function signOut(everywhere) {
+export async function signOut(everywhere) {
+  const ok = await ask(everywhere ? 'Sign out everywhere?' : 'Sign out?', everywhere
+    ? 'Every browser and phone is signed out and stops getting reminders. To sign in again, you need a new code from your email.'
+    : 'This device stops getting reminders. To sign in again, you need a new code from your email.', [{ label: 'Sign out', value: true, primary: true }]);
+  if (!ok) return;
   try {
     await push.turnOff().catch(() => {});
     await api('POST', 'logout', { everywhere });

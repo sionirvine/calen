@@ -287,7 +287,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 
 // ---------- sessions ----------
 
-const sessionAge = 90 * 24 * time.Hour
+// Browsers keep a cookie for at most 400 days. Every visit starts that anew.
+const sessionAge = 400 * 24 * time.Hour
 
 func (s *Server) cookieName() string {
 	if s.secure {
@@ -341,7 +342,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
 	}
 	s.setCookie(w, "", "", -time.Second)
 	if in.Everywhere {
-		err := s.st.DeleteAllSessions()
+		err := errors.Join(s.st.DeleteAllSessions(), s.st.DeleteAllPushSubs())
 		s.hub.close(false) // reconnecting asks to sign in
 		return err
 	}
