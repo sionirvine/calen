@@ -13,7 +13,13 @@ Image=ghcr.io/sionirvine/calen-web:latest
 AutoUpdate=registry
 
 Environment=CALEN_BASE_URL=https://calen.felixadr.com
-Secret=calen_password,uid=65532,mode=0400
+# Who may sign in: a code is mailed to these addresses. Separate them with commas.
+Environment=CALEN_EMAILS=you@example.com
+# The mail server that sends the codes. Port 465 uses TLS, others STARTTLS.
+Environment=CALEN_SMTP_HOST=smtp.example.com
+Environment=CALEN_SMTP_PORT=587
+Environment=CALEN_SMTP_USER=you@example.com
+Secret=calen_smtp_password,uid=65532,mode=0400
 Secret=calen_key,uid=65532,mode=0400
 Volume=calen-data:/data:U
 

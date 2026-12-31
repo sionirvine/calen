@@ -20,17 +20,14 @@ You need Podman 4.6 or newer with systemd, and Traefik or a tunnel for HTTPS. Th
 below are for root. To run it as your own user, leave out `sudo`, use `systemctl --user`,
 put the file in `~/.config/containers/systemd/`, and run `loginctl enable-linger` once.
 
-1. **Choose a password** (at least 10 characters). Only its hash is stored:
+1. **Store the password of your mail account.** Calen Web has no password of its own: to
+   sign in, you enter your email address and then the 7-digit code it mails you.
 
    ```bash
-   read -rsp 'Password: ' P; echo
-   printf '%s' "$P" | sudo podman run --rm -i ghcr.io/sionirvine/calen-web:latest hash-password \
-     | sudo podman secret create calen_password -
+   read -rsp 'SMTP password: ' P; echo
+   printf '%s' "$P" | sudo podman secret create calen_smtp_password -
    unset P
    ```
-
-   If the image can't be downloaded, it is still private: new packages on ghcr.io start that
-   way. Make it public once under *Package settings* on GitHub, or run `podman login ghcr.io`.
 
 2. **Create the key** that encrypts your CalDAV password and image keys in the database:
 
@@ -39,14 +36,19 @@ put the file in `~/.config/containers/systemd/`, and run `loginctl enable-linger
    ```
 
 3. **Copy [`deploy/calen-web.container`](deploy/calen-web.container)** to
-   `/etc/containers/systemd/`. If your address isn't `calen.felixadr.com`, change it there
-   in both places. Then start it:
+   `/etc/containers/systemd/` and fill in `CALEN_EMAILS` (who may sign in) and the
+   `CALEN_SMTP_…` lines. If your address isn't `calen.felixadr.com`, change it in both
+   places. Then start it, and let it send you a test message:
 
    ```bash
    sudo systemctl daemon-reload
    sudo systemctl start calen-web
-   curl http://127.0.0.1:8080/healthz
+   sudo podman exec calen-web /calen-web test-email
    ```
+
+   If the image can't be downloaded, it is still private: new packages on ghcr.io start that
+   way. Make it public once under *Package settings* on GitHub, or run `podman login ghcr.io`.
+   Anything else that goes wrong is in `sudo journalctl -u calen-web`.
 
    It also starts at boot; Quadlet files don't need `systemctl enable`.
 
@@ -77,9 +79,22 @@ Two things to know:
           readTimeout: 10m
   ```
 
-- Wrong passwords are counted per address, taken from the last entry of `X-Forwarded-For`.
-  With a tunnel *and* Traefik in a row, everyone may share one address, so someone guessing
-  passwords could lock you out for a while too. You stay signed in where you already are.
+- Sign-in attempts are counted per visitor address, taken from the last entry of
+  `X-Forwarded-For`. With a tunnel *and* Traefik in a row, everyone may share one address, so
+  someone else's attempts could make you wait too. You stay signed in where you already are.
+
+## Signing in
+
+- Only the addresses in `CALEN_EMAILS` get a code. Any other address gets the same answer on
+  the page but no email, so the page doesn't reveal who may sign in.
+- A code works once, for 10 minutes, for 3 tries, and only in the browser that asked for it.
+- One visitor can ask for 5 codes in 15 minutes, and one address gets at most 6 an hour.
+  Someone who knows your address could use those up and keep you from signing in for a while.
+- You stay signed in for 90 days after your last visit. *Settings → Sign out everywhere* ends
+  that on all devices, and taking an address off the list ends it for that address.
+- Whoever can read your mail can sign in, so protect that account with two-step verification.
+- If your mail provider offers app passwords, use one for `calen_smtp_password`, so your main
+  password isn't on the server.
 
 ## Updates
 
@@ -106,9 +121,6 @@ sudo systemctl start calen-web
 Keep `calen_key` with it: without that key the saved passwords can't be read, and you'd
 connect your accounts again.
 
-**New password:** `sudo podman secret rm calen_password`, repeat step 1, and restart. This
-also signs out every device.
-
 ## Reminders
 
 Turn on *Settings → Notifications on this device* on each device that should get them.
@@ -124,9 +136,14 @@ more than 10 minutes.
 | Variable | Default | |
 |---|---|---|
 | `CALEN_BASE_URL` | required | Public address. `http://` works only for `localhost` |
+| `CALEN_EMAILS` | required | Addresses that may sign in, separated by commas |
+| `CALEN_SMTP_HOST` | required | Mail server that sends the codes |
+| `CALEN_SMTP_PORT` | `587` | `465` uses TLS from the start, others STARTTLS |
+| `CALEN_SMTP_USER` | | Login name; leave out if the server needs none |
+| `CALEN_SMTP_PASSWORD_FILE` | `/run/secrets/calen_smtp_password` | |
+| `CALEN_SMTP_FROM` | `CALEN_SMTP_USER` | Sender address |
 | `CALEN_LISTEN` | `:8080` | Address to listen on |
 | `CALEN_DATA` | `/data` | Folder for the database |
-| `CALEN_PASSWORD_FILE` | `/run/secrets/calen_password` | Output of `hash-password` |
 | `CALEN_KEY_FILE` | `/run/secrets/calen_key` | At least 32 random characters |
 
 ## Development
@@ -136,10 +153,11 @@ Go 1.26 is all you need; the page has no build step.
 ```bash
 cd web
 go test ./...
-printf 'a test password' | go run . hash-password > /tmp/calen-pw
 openssl rand -hex 32 > /tmp/calen-key
+pip install aiosmtpd && python -m aiosmtpd -n -l 127.0.0.1:2525 &   # prints the codes
 CALEN_BASE_URL=http://localhost:8080 CALEN_LISTEN=127.0.0.1:8080 CALEN_DATA=/tmp/calen \
-  CALEN_PASSWORD_FILE=/tmp/calen-pw CALEN_KEY_FILE=/tmp/calen-key go run . serve
+  CALEN_KEY_FILE=/tmp/calen-key CALEN_EMAILS=me@example.com CALEN_SMTP_FROM=calen@example.com \
+  CALEN_SMTP_HOST=127.0.0.1 CALEN_SMTP_PORT=2525 go run . serve
 ```
 
 Tests against a real CalDAV server and S3 bucket:
@@ -160,6 +178,7 @@ internal/dav       CalDAV client, sync, schedule (calen-sync)
 internal/images    img.felixadr.com, ImgBB, S3 (calen-images)
 internal/agenda    events of a period, search, settings
 internal/alerts    reminders and Web Push
+internal/mail      sends the sign-in codes
 internal/server    sign-in, API, live updates
 static             the page: Preact + htm, no build step
 deploy             Podman Quadlet and Traefik examples

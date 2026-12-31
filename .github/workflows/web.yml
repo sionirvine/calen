@@ -52,19 +52,26 @@ jobs:
         run: podman build --build-arg VERSION=ci -t localhost/calen-web:ci -f web/Containerfile web
       - name: Start it the way the Quadlet file does
         run: |
-          printf 'a long test password' | podman run --rm -i localhost/calen-web:ci hash-password | podman secret create calen_password -
+          python3 -m venv /tmp/smtp && /tmp/smtp/bin/pip install --quiet aiosmtpd
+          PYTHONUNBUFFERED=1 /tmp/smtp/bin/python -m aiosmtpd -n -l 127.0.0.1:2525 > /tmp/mail.log 2>&1 &
+          printf 'unused' | podman secret create calen_smtp_password -
           openssl rand -hex 32 | podman secret create calen_key -
           podman run -d --name calen-web --read-only --cap-drop all --security-opt no-new-privileges \
-            --secret calen_password,uid=65532,mode=0400 --secret calen_key,uid=65532,mode=0400 \
-            -e CALEN_BASE_URL=https://calen.example.com -v calen-data:/data:U -p 127.0.0.1:8080:8080 \
+            --secret calen_smtp_password,uid=65532,mode=0400 --secret calen_key,uid=65532,mode=0400 \
+            -e CALEN_BASE_URL=https://calen.example.com -v calen-data:/data:U --network host \
+            -e CALEN_EMAILS=me@example.com -e CALEN_SMTP_FROM=calen@example.com \
+            -e CALEN_SMTP_HOST=127.0.0.1 -e CALEN_SMTP_PORT=2525 -e CALEN_LISTEN=127.0.0.1:8080 \
             --health-cmd 'CMD /calen-web healthcheck' localhost/calen-web:ci
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors --fail http://127.0.0.1:8080/healthz \
             || { podman logs calen-web; exit 1; }
           podman healthcheck run calen-web
           curl -sS --fail http://127.0.0.1:8080/ | grep -q '<title>Calen'
-          login() { curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"password\":\"$1\"}" http://127.0.0.1:8080/api/login; }
-          test "$(login 'a wrong password')" = 401
-          test "$(login 'a long test password')" = 200
+          post() { curl -sS -o /dev/null -w '%{http_code}' -b /tmp/jar -c /tmp/jar -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:8080/api/$1"; }
+          test "$(post login/code '{"email":"me@example.com"}')" = 200
+          for _ in $(seq 20); do code=$(sed -nE 's/^Subject: ([0-9]{7}) is.*/\1/p' /tmp/mail.log | tail -1); [ -n "$code" ] && break; sleep 0.5; done
+          test "$(post login '{"code":"x"}')" = 401
+          test "$(post login "{\"code\":\"$code\"}")" = 200
+          test "$(post sync '{}')" = 200
           podman restart calen-web   # the data volume must stay readable
           curl -sS --retry 20 --retry-delay 1 --retry-all-errors --fail http://127.0.0.1:8080/healthz
       - name: Check the Quadlet file

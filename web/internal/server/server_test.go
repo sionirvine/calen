@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -10,6 +11,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -20,7 +23,7 @@ import (
 	"github.com/sionirvine/calen/web/internal/store"
 )
 
-const testPassword = "correct horse battery"
+const testEmail = "me@example.com"
 
 type client struct {
 	t    *testing.T
@@ -30,6 +33,7 @@ type client struct {
 	srv  *Server
 	dav  *davtest.Server
 	zone string
+	mail chan [3]string // to, subject, body
 }
 
 func start(t *testing.T) *client {
@@ -39,11 +43,8 @@ func start(t *testing.T) *client {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	hash, err := HashPassword(testPassword)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(Config{BaseURL: "http://localhost", PasswordHash: hash + "\n", Static: fstest.MapFS{"index.html": {Data: []byte("page")}}}, st)
+	inbox := make(chan [3]string, 20)
+	s, err := New(testConfig(func(to, subject, body string) error { inbox <- [3]string{to, subject, body}; return nil }), st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,11 @@ func start(t *testing.T) *client {
 	d := davtest.New()
 	t.Cleanup(d.Close)
 	jar, _ := cookiejar.New(nil)
-	return &client{t, ts.URL, &http.Client{Jar: jar}, st, s, d, "Europe/Berlin"}
+	return &client{t, ts.URL, &http.Client{Jar: jar}, st, s, d, "Europe/Berlin", inbox}
+}
+
+func testConfig(send func(to, subject, body string) error) Config {
+	return Config{BaseURL: "http://localhost", Emails: []string{testEmail, "second@example.com"}, Mail: send, Static: fstest.MapFS{"index.html": {Data: []byte("page")}}}
 }
 
 // call returns the status and decodes the reply into out.
@@ -90,7 +95,7 @@ type m = map[string]any
 // connected signs in and adds a calendar.
 func connected(t *testing.T) (*client, string) {
 	c := start(t)
-	c.ok("POST", "/api/login", m{"password": testPassword}, nil)
+	c.signIn()
 	a := m{"url": c.dav.URL, "username": "me", "password": "pw"}
 	c.ok("POST", "/api/accounts", a, nil)
 	id := int64(1)
@@ -109,6 +114,43 @@ func (c *client) occs(from, to string) []occJSON {
 	return out
 }
 
+// ask requests a code and returns the one that was mailed.
+func (c *client) ask(email string) string {
+	c.t.Helper()
+	c.ok("POST", "/api/login/code", m{"email": email}, nil)
+	select {
+	case x := <-c.mail:
+		if x[0] != strings.ToLower(strings.TrimSpace(email)) {
+			c.t.Fatalf("mailed to %q", x[0])
+		}
+		code, _, _ := strings.Cut(x[1], " ")
+		if !regexp.MustCompile(`^\d{7}$`).MatchString(code) || !strings.Contains(x[2], "\n"+code+"\n") {
+			c.t.Fatalf("no code in %q", x)
+		}
+		return code
+	case <-time.After(5 * time.Second):
+		c.t.Fatal("no mail")
+		return ""
+	}
+}
+
+func (c *client) signIn() {
+	c.t.Helper()
+	c.ok("POST", "/api/login", m{"code": c.ask(testEmail)}, nil)
+}
+
+func (c *client) login(code string) int {
+	c.t.Helper()
+	return c.call("POST", "/api/login", m{"code": code}, nil)
+}
+
+func other(code string) string { // a wrong code
+	if code[0] == '9' {
+		return "0" + code[1:]
+	}
+	return string(code[0]+1) + code[1:]
+}
+
 func TestLogin(t *testing.T) {
 	c := start(t)
 	for _, p := range []string{"/api/bootstrap", "/api/occurrences", "/api/stream", "/api/storage"} {
@@ -116,43 +158,165 @@ func TestLogin(t *testing.T) {
 			t.Errorf("%s without a session: %d", p, code)
 		}
 	}
-	for range maxFailures {
-		if code := c.call("POST", "/api/login", m{"password": "nope"}, nil); code != 401 {
-			t.Fatal(code)
-		}
+	if got := c.login("1234567"); got != 410 {
+		t.Error("a code nobody asked for:", got)
 	}
-	if code := c.call("POST", "/api/login", m{"password": testPassword}, nil); code != 429 {
-		t.Fatal("not limited", code)
+	code := c.ask("  Me@Example.com ")
+	if got := c.login(other(code)); got != 401 {
+		t.Error("wrong code:", got)
 	}
-	c.srv.limit.reset("127.0.0.1")
-	c.ok("POST", "/api/login", m{"password": testPassword}, nil)
+	if got := c.login(code[:3] + " " + code[3:]); got != 200 { // as people copy it
+		t.Fatal("right code:", got)
+	}
 	c.ok("GET", "/api/bootstrap", nil, nil)
+	if got := c.login(code); got != 410 {
+		t.Error("a code works twice:", got)
+	}
 	c.ok("POST", "/api/logout", m{}, nil)
 	if code := c.call("GET", "/api/bootstrap", nil, nil); code != 401 {
 		t.Error("still signed in", code)
 	}
 }
 
-func TestNewPasswordSignsOut(t *testing.T) {
+func TestLoginThreeTries(t *testing.T) {
 	c := start(t)
-	hash, _ := HashPassword(testPassword)
-	other, _ := HashPassword("another password")
-	open := func(h string) {
-		if _, err := New(Config{BaseURL: "http://localhost", PasswordHash: h, Static: fstest.MapFS{"index.html": {Data: []byte("page")}}}, c.st); err != nil {
-			t.Fatal(err)
+	code := c.ask(testEmail)
+	for i, want := range []int{401, 401, 410, 410} {
+		if got := c.login(other(code)); got != want {
+			t.Errorf("try %d: %d", i, got)
 		}
 	}
-	open(hash)
-	if err := c.st.AddSession("x", time.Now().Add(time.Hour)); err != nil {
-		t.Fatal(err)
+	if got := c.login(code); got != 410 {
+		t.Error("the code still works:", got)
 	}
-	open(hash + "\n")
-	if c.st.SessionExpiry("x").IsZero() {
-		t.Fatal("a restart signed out")
+}
+
+func TestLoginCodeExpiresAndIsReplaced(t *testing.T) {
+	c := start(t)
+	first := c.ask(testEmail)
+	second := c.ask(testEmail)
+	if first != second && c.login(first) != 401 {
+		t.Error("the replaced code works")
 	}
-	open(other)
-	if !c.st.SessionExpiry("x").IsZero() {
-		t.Fatal("the old session still works")
+	c.srv.codes.mu.Lock()
+	for _, x := range c.srv.codes.open {
+		x.expires = time.Now().Add(-time.Second)
+	}
+	n := len(c.srv.codes.open)
+	c.srv.codes.mu.Unlock()
+	if n != 1 {
+		t.Error("open codes:", n)
+	}
+	if got := c.login(second); got != 410 {
+		t.Error("expired code:", got)
+	}
+}
+
+// A code is worth nothing in another browser, e.g. when someone is talked into
+// reading it out.
+func TestLoginCodeBelongsToBrowser(t *testing.T) {
+	c := start(t)
+	code := c.ask(testEmail)
+	jar := c.http.Jar
+	c.http.Jar, _ = cookiejar.New(nil)
+	if got := c.login(code); got != 410 {
+		t.Error("another browser:", got)
+	}
+	c.http.Jar = jar
+	if got := c.login(code); got != 200 {
+		t.Error("the right browser:", got)
+	}
+}
+
+// An address that isn't on the list gets the same replies, but no mail.
+func TestLoginUnknownAddress(t *testing.T) {
+	c := start(t)
+	var a, b m
+	c.ok("POST", "/api/login/code", m{"email": "stranger@example.com"}, &a)
+	for i, want := range []int{401, 401, 410} {
+		if got := c.login("1234567"); got != want {
+			t.Errorf("try %d: %d", i, got)
+		}
+	}
+	if got := c.login(""); got != 410 {
+		t.Error("empty code:", got)
+	}
+	c.ok("POST", "/api/login/code", m{"email": testEmail}, &b)
+	if !reflect.DeepEqual(a, b) {
+		t.Errorf("the replies differ: %v, %v", a, b)
+	}
+	if x := <-c.mail; x[0] != testEmail {
+		t.Error("mail to", x[0])
+	}
+	for _, e := range []string{"", "me", "me@example.com\r\nBcc: x@example.com", "Me <me@example.com>", "me@example.com, x@example.com"} {
+		if got := c.call("POST", "/api/login/code", m{"email": e}, nil); got != 400 {
+			t.Errorf("%q: %d", e, got)
+		}
+	}
+}
+
+func TestLoginLimits(t *testing.T) {
+	c := start(t)
+	for range 5 {
+		c.ask(testEmail)
+	}
+	if got := c.call("POST", "/api/login/code", m{"email": testEmail}, nil); got != 429 {
+		t.Error("codes per visitor:", got)
+	}
+	c.srv.asks.reset("127.0.0.1")
+	c.ask(testEmail)
+	c.srv.asks.reset("127.0.0.1")
+	if got := c.call("POST", "/api/login/code", m{"email": testEmail}, nil); got != 429 {
+		t.Error("codes per address:", got)
+	}
+	c.ask("second@example.com")
+	for range 10 {
+		c.login("x")
+	}
+	if got := c.login("x"); got != 429 {
+		t.Error("wrong codes:", got)
+	}
+}
+
+func TestLoginMailTrouble(t *testing.T) {
+	c := start(t)
+	done := make(chan bool)
+	c.srv.mail = func(_, _, _ string) error { defer close(done); return errors.New("no route") }
+	var r struct{ Trouble bool }
+	c.ok("POST", "/api/login/code", m{"email": testEmail}, &r)
+	<-done
+	for range 100 { // stored just after sending
+		if c.srv.mailTrouble.Load() {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	c.srv.mail = func(_, _, _ string) error { return nil }
+	c.ok("POST", "/api/login/code", m{"email": "stranger@example.com"}, &r)
+	if !r.Trouble {
+		t.Error("the failure isn't reported")
+	}
+}
+
+func TestRemovedAddressIsSignedOut(t *testing.T) {
+	c := start(t)
+	c.signIn()
+	c.ok("GET", "/api/bootstrap", nil, nil)
+	delete(c.srv.allowed, testEmail)
+	if got := c.call("GET", "/api/bootstrap", nil, nil); got != 401 {
+		t.Error("still signed in:", got)
+	}
+}
+
+func TestParseEmails(t *testing.T) {
+	got, err := ParseEmails(" Me@Example.com, b@example.com;c@example.com\n")
+	if err != nil || !reflect.DeepEqual(got, []string{"me@example.com", "b@example.com", "c@example.com"}) {
+		t.Error(got, err)
+	}
+	for _, s := range []string{"", " , ", "me", "a@example.com, nope"} {
+		if _, err := ParseEmails(s); err == nil {
+			t.Errorf("%q accepted", s)
+		}
 	}
 }
 

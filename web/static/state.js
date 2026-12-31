@@ -78,8 +78,9 @@ export async function boot(first) {
   }
 }
 
-export async function login(password) {
-  await api('POST', 'login', { password });
+export const requestCode = email => api('POST', 'login/code', { email });
+export async function login(code) {
+  await api('POST', 'login', { code });
   await boot(S.auth === null || !S.settings);
 }
 

@@ -15,6 +15,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sionirvine/calen/web/internal/agenda"
@@ -24,47 +25,46 @@ import (
 )
 
 type Config struct {
-	BaseURL      string // https://calen.example.com
-	PasswordHash string
-	Version      string
-	Static       fs.FS
+	BaseURL string   // https://calen.example.com
+	Emails  []string // who may sign in, from ParseEmails
+	Mail    func(to, subject, body string) error
+	Version string
+	Static  fs.FS
 }
 
 type Server struct {
-	st       *store.Store
-	book     *agenda.Book
-	sync     *dav.Manager
-	alerts   *alerts.Service
-	hub      hub
-	undo     undoStack
-	password passwordHash
-	secure   bool
-	version  string
-	limit    limiter
-	loginMu  sync.Mutex
-	handler  http.Handler
+	st      *store.Store
+	book    *agenda.Book
+	sync    *dav.Manager
+	alerts  *alerts.Service
+	hub     hub
+	undo    undoStack
+	baseURL string
+	secure  bool
+	version string
+	handler http.Handler
+
+	allowed     map[string]bool
+	mail        func(to, subject, body string) error
+	mailTrouble atomic.Bool // the last code couldn't be sent
+	codes       challenges
+	asks        *limiter // codes asked for, per visitor address
+	mails       *limiter // codes asked for, per email address
+	wrong       *limiter // wrong codes, per visitor address
 }
 
 func New(cfg Config, st *store.Store) (*Server, error) {
-	h, err := parseHash(cfg.PasswordHash)
-	if err != nil {
-		return nil, err
+	if len(cfg.Emails) == 0 || cfg.Mail == nil {
+		return nil, errors.New("nobody can sign in: no email addresses or mail server")
 	}
-	// A new password signs out every device.
-	print, was := tokenHash(strings.TrimSpace(cfg.PasswordHash)), ""
-	if err := st.Setting("password", &was); err != nil {
-		return nil, err
+	allowed := map[string]bool{}
+	for _, e := range cfg.Emails {
+		allowed[e] = true
 	}
-	if was != print {
-		if err := st.DeleteAllSessions(); err != nil {
-			return nil, err
-		}
-		if err := st.SetSetting("password", print); err != nil {
-			return nil, err
-		}
-	}
-	s := &Server{st: st, book: agenda.New(st), sync: dav.NewManager(st), password: h, version: cfg.Version,
-		secure: strings.HasPrefix(cfg.BaseURL, "https://"), limit: limiter{fails: map[string][]time.Time{}}}
+	s := &Server{st: st, book: agenda.New(st), sync: dav.NewManager(st), version: cfg.Version,
+		baseURL: cfg.BaseURL, secure: strings.HasPrefix(cfg.BaseURL, "https://"), allowed: allowed, mail: cfg.Mail,
+		codes: challenges{open: map[string]*challenge{}},
+		asks:  newLimiter(5, 15*time.Minute), mails: newLimiter(6, time.Hour), wrong: newLimiter(10, 15*time.Minute)}
 	s.hub.tabs = map[chan event]bool{}
 	s.alerts = alerts.New(st, s.book, cfg.BaseURL)
 	s.alerts.OnAlert = func(n alerts.Notice) { s.hub.send("alert", n) }
@@ -85,6 +85,7 @@ func New(cfg Config, st *store.Store) (*Server, error) {
 		}
 		w.Write([]byte("ok\n"))
 	})
+	mux.Handle("POST /api/login/code", s.api(s.requestCode))
 	mux.Handle("POST /api/login", s.api(s.login))
 	private := func(pattern string, f func(http.ResponseWriter, *http.Request) error) {
 		mux.Handle(pattern, s.api(func(w http.ResponseWriter, r *http.Request) error {

@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS pending_ops (
 	uid TEXT NOT NULL, kind TEXT NOT NULL, href TEXT NOT NULL DEFAULT '', etag TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, email TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS fired_alarms (key TEXT PRIMARY KEY, fired_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, sub TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS alerts (
@@ -467,18 +467,19 @@ func (s *Store) Secret(key string) (string, error) {
 
 // ---------- sessions ----------
 
-func (s *Store) AddSession(hash string, expires time.Time) error {
+func (s *Store) AddSession(hash, email string, expires time.Time) error {
 	s.exec("DELETE FROM sessions WHERE expires < ?", time.Now().Unix())
-	return s.exec("INSERT OR REPLACE INTO sessions (hash, expires) VALUES (?, ?)", hash, expires.Unix())
+	return s.exec("INSERT OR REPLACE INTO sessions (hash, email, expires) VALUES (?, ?, ?)", hash, email, expires.Unix())
 }
 
-// SessionExpiry returns when a session ends, or the zero time if it's not valid.
-func (s *Store) SessionExpiry(hash string) time.Time {
+// Session returns whose session it is and when it ends, or the zero time if
+// it's not valid.
+func (s *Store) Session(hash string) (email string, expires time.Time) {
 	var e int64
-	if s.db.QueryRow("SELECT expires FROM sessions WHERE hash = ?", hash).Scan(&e) != nil || e < time.Now().Unix() {
-		return time.Time{}
+	if s.db.QueryRow("SELECT email, expires FROM sessions WHERE hash = ?", hash).Scan(&email, &e) != nil || e < time.Now().Unix() {
+		return "", time.Time{}
 	}
-	return time.Unix(e, 0)
+	return email, time.Unix(e, 0)
 }
 
 func (s *Store) DeleteSession(hash string) error {

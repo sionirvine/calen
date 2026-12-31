@@ -128,9 +128,10 @@ func TestSettingsSessionsAlarms(t *testing.T) {
 	if v != 7 {
 		t.Error(v)
 	}
-	s.AddSession("h", time.Now().Add(time.Hour))
-	s.AddSession("old", time.Now().Add(-time.Hour))
-	if s.SessionExpiry("h").IsZero() || !s.SessionExpiry("old").IsZero() || !s.SessionExpiry("x").IsZero() {
+	s.AddSession("h", "me@example.com", time.Now().Add(time.Hour))
+	s.AddSession("old", "me@example.com", time.Now().Add(-time.Hour))
+	ends := func(h string) time.Time { _, e := s.Session(h); return e }
+	if who, _ := s.Session("h"); who != "me@example.com" || ends("h").IsZero() || !ends("old").IsZero() || !ends("x").IsZero() {
 		t.Error("session expiry")
 	}
 	if !s.ClaimAlarm("k") || s.ClaimAlarm("k") {

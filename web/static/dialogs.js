@@ -1,6 +1,6 @@
 // Everything that opens on top of the calendar, except the editor.
 import { html, useState, useEffect, useRef, useLayoutEffect, api, zone, fmtDate, fmtTime, parseWall, dayOf, dayOfMonth, mon3, year, wd3, openURL, safeURL, DATE_FORMATS, DAY } from './lib.js';
-import { S, update, toast, closeToast, fail, ask, login, setSettings, setVisible, syncNow, setView, goToday, go, show, openEvent, deleteOcc, openQuick, quickText, quickSave, quickExpand,
+import { S, update, toast, closeToast, fail, ask, login, requestCode, setSettings, setVisible, syncNow, setView, goToday, go, show, openEvent, deleteOcc, openQuick, quickText, quickSave, quickExpand,
   quiet, writable, defaultCalendar, today, boot, key } from './state.js';
 import { alertLabel } from './editor.js';
 import { Icon } from './icons.js';
@@ -25,17 +25,46 @@ function useAction(f) {
   return [run, state];
 }
 
+// Signing in takes two steps: an email address, then the code mailed to it.
 export function Login() {
-  const [password, setPassword] = useState('');
-  const [run, { busy, error }] = useAction(() => login(password));
+  const [email, setEmail] = useState(localStorage.email || '');
+  const [code, setCode] = useState('');
+  const [sent, setSent] = useState(null); // the server's reply once a code was asked for
+  const [failed, setFailed] = useState(null); // the reply whose code was wrong
+  const [wait, setWait] = useState(0); // seconds until another code can be asked for
   const input = useRef();
-  useEffect(() => { input.current.focus(); }, []);
-  return html`<main class="login"><form onSubmit=${e => { e.preventDefault(); run(); }}>
-    <img src="/icon-192.png" width="72" height="72" alt=""/><h1>Calen</h1>
-    <input type="text" name="username" value="calen" autocomplete="username" hidden readonly/>
-    <input ref=${input} type="password" value=${password} onInput=${e => setPassword(e.target.value)} placeholder="Password" autocomplete="current-password" aria-label="Password" required/>
-    <button class="primary" disabled=${busy}>${busy ? 'Signing in…' : 'Sign in'}</button>
-    ${error && html`<p class="error" role="alert">${error}</p>`}</form></main>`;
+  const [ask, asking] = useAction(async () => {
+    const r = await requestCode(email);
+    localStorage.email = email.trim();
+    setCode(''); setSent(r); setWait(30);
+    input.current.focus();
+  });
+  const [enter, entering] = useAction(async c => {
+    try { await login(c); } catch (e) { setCode(''); setFailed(sent); input.current.focus(); throw e; }
+  });
+  useEffect(() => { input.current.focus(); }, [!!sent]);
+  useEffect(() => { if (wait > 0) { const t = setTimeout(() => setWait(wait - 1), 1000); return () => clearTimeout(t); } }, [wait]);
+  const typed = v => {
+    const c = v.replace(/\D/g, '').slice(0, sent.digits);
+    setCode(c);
+    if (c.length === sent.digits && c !== code) enter(c);
+  };
+  const logo = html`<img src="/icon-192.png" width="72" height="72" alt=""/><h1>Calen</h1>`;
+  if (!sent) {
+    return html`<main class="login"><form key="email" onSubmit=${e => { e.preventDefault(); ask(); }}>${logo}
+      <input ref=${input} type="email" name="email" value=${email} onInput=${e => setEmail(e.target.value)} placeholder="Email address" autocomplete="email" aria-label="Email address" required/>
+      <button class="primary" disabled=${asking.busy}>${asking.busy ? 'Sending…' : 'Email me a code'}</button>
+      ${asking.error && html`<p class="error" role="alert">${asking.error}</p>`}</form></main>`;
+  }
+  const error = asking.error || (failed === sent && entering.error);
+  return html`<main class="login"><form key="code" onSubmit=${e => { e.preventDefault(); if (code.length === sent.digits) enter(code); }}>${logo}
+    <p class="muted">If <b>${email.trim()}</b> may sign in, a ${sent.digits}‑digit code is on its way. It works for ${sent.minutes} minutes.</p>
+    <input ref=${input} class="code" type="text" inputmode="numeric" name="code" value=${code} onInput=${e => typed(e.target.value)} placeholder=${'0'.repeat(sent.digits)} autocomplete="one-time-code" aria-label="Code from the email" readonly=${entering.busy}/>
+    <button class="primary" disabled=${entering.busy || code.length !== sent.digits}>${entering.busy ? 'Signing in…' : 'Sign in'}</button>
+    ${error && html`<p class="error" role="alert">${error}</p>`}
+    ${sent.trouble && html`<p class="error" role="alert">Calen couldn't send its last email. Check the server's log</p>`}
+    <div class="buttons"><button type="button" class="ghost" onClick=${() => { setSent(null); }}>Other address</button>
+      <button type="button" class="ghost" disabled=${wait > 0 || asking.busy} onClick=${() => ask()}>${wait > 0 ? `New code in ${wait} s` : 'Send a new code'}</button></div></form></main>`;
 }
 
 export function Ask() {

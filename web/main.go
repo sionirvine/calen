@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sionirvine/calen/web/internal/mail"
 	"github.com/sionirvine/calen/web/internal/server"
 	"github.com/sionirvine/calen/web/internal/store"
 	"github.com/sionirvine/calen/web/static"
@@ -28,16 +28,23 @@ var version = "dev"
 const usage = `Usage: calen-web <command>
 
   serve           run the server
-  hash-password   read a password from standard input and print its hash
+  test-email      send a test message to the first address in CALEN_EMAILS
   healthcheck     exit with 0 if the server is running well
 
 Settings (environment variables):
-  CALEN_BASE_URL       public address, e.g. https://calen.example.com (required)
-  CALEN_LISTEN         address to listen on (default :8080)
-  CALEN_DATA           folder for the database (default /data)
-  CALEN_PASSWORD_FILE  output of hash-password (default /run/secrets/calen_password)
-  CALEN_KEY_FILE       at least 32 random characters that encrypt saved
-                       passwords (default /run/secrets/calen_key)
+  CALEN_BASE_URL    public address, e.g. https://calen.example.com (required)
+  CALEN_EMAILS      addresses that may sign in, separated by commas (required)
+  CALEN_LISTEN      address to listen on (default :8080)
+  CALEN_DATA        folder for the database (default /data)
+  CALEN_KEY_FILE    at least 32 random characters that encrypt saved
+                    passwords (default /run/secrets/calen_key)
+
+Mail server for the sign-in codes:
+  CALEN_SMTP_HOST   server name (required)
+  CALEN_SMTP_PORT   465 for TLS, otherwise STARTTLS is used (default 587)
+  CALEN_SMTP_USER   login name; leave out if the server needs none
+  CALEN_SMTP_PASSWORD_FILE  (default /run/secrets/calen_smtp_password)
+  CALEN_SMTP_FROM   sender (default CALEN_SMTP_USER)
 `
 
 func env(name, def string) string {
@@ -56,8 +63,8 @@ func main() {
 	switch cmd {
 	case "serve":
 		err = serve()
-	case "hash-password":
-		err = hashPassword()
+	case "test-email":
+		err = testEmail()
 	case "healthcheck":
 		err = healthcheck()
 	case "version", "--version":
@@ -72,16 +79,38 @@ func main() {
 	}
 }
 
-func hashPassword() error {
-	b, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+func mailer() (mail.Config, error) {
+	c := mail.Config{Host: os.Getenv("CALEN_SMTP_HOST"), Port: env("CALEN_SMTP_PORT", "587"), User: os.Getenv("CALEN_SMTP_USER")}
+	c.From = env("CALEN_SMTP_FROM", c.User)
+	if u, err := url.Parse(os.Getenv("CALEN_BASE_URL")); err == nil {
+		c.Helo = u.Hostname()
+	}
+	if c.User != "" {
+		b, err := os.ReadFile(env("CALEN_SMTP_PASSWORD_FILE", "/run/secrets/calen_smtp_password"))
+		if err != nil {
+			return c, fmt.Errorf("reading the SMTP password: %w", err)
+		}
+		c.Password = strings.TrimRight(string(b), "\r\n")
+	}
+	if err := c.Check(); err != nil {
+		return c, fmt.Errorf("%w (see CALEN_SMTP_… in README.md)", err)
+	}
+	return c, nil
+}
+
+func testEmail() error {
+	emails, err := server.ParseEmails(os.Getenv("CALEN_EMAILS"))
+	if err != nil {
+		return fmt.Errorf("CALEN_EMAILS: %w", err)
+	}
+	m, err := mailer()
 	if err != nil {
 		return err
 	}
-	h, err := server.HashPassword(strings.TrimRight(string(b), "\r\n"))
-	if err != nil {
+	if err := m.Send(emails[0], "Test message from Calen", "Calen can send you sign-in codes.\n"); err != nil {
 		return err
 	}
-	fmt.Println(h)
+	fmt.Println("Sent a test message to", emails[0])
 	return nil
 }
 
@@ -111,9 +140,13 @@ func serve() error {
 	if h := u.Hostname(); u.Scheme == "http" && h != "localhost" && h != "127.0.0.1" {
 		return errors.New("CALEN_BASE_URL must start with https:// (http is only for localhost)")
 	}
-	hash, err := os.ReadFile(env("CALEN_PASSWORD_FILE", "/run/secrets/calen_password"))
+	emails, err := server.ParseEmails(os.Getenv("CALEN_EMAILS"))
 	if err != nil {
-		return fmt.Errorf("reading the password hash: %w", err)
+		return fmt.Errorf("CALEN_EMAILS: %w", err)
+	}
+	smtp, err := mailer()
+	if err != nil {
+		return err
 	}
 	key, err := os.ReadFile(env("CALEN_KEY_FILE", "/run/secrets/calen_key"))
 	if err != nil {
@@ -132,7 +165,7 @@ func serve() error {
 	}
 	defer st.Close()
 
-	srv, err := server.New(server.Config{BaseURL: base, PasswordHash: string(hash), Version: version, Static: static.Files}, st)
+	srv, err := server.New(server.Config{BaseURL: base, Emails: emails, Mail: smtp.Send, Version: version, Static: static.Files}, st)
 	if err != nil {
 		return err
 	}

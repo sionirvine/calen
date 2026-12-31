@@ -245,6 +245,10 @@ textarea { width: 100%; resize: vertical; min-height: 92px; max-height: 40vh; }
 .login form { display: grid; gap: 14px; width: 260px; justify-items: center; }
 .login h1 { font-size: 24px; }
 .login input:not([hidden]) { width: 100%; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--grid-strong); background: var(--surface); font-size: 16px; }
+.login p { text-align: center; font-size: 13px; overflow-wrap: anywhere; }
+.login .code { text-align: center; font-size: 22px !important; letter-spacing: .25em; font-variant-numeric: tabular-nums; }
+.login .code::placeholder { color: var(--muted); opacity: .4; }
+.login .buttons button:disabled { opacity: .5; }
 .login .primary { width: 100%; justify-content: center; padding: 9px; }
 
 /* ---------- phone ---------- */
