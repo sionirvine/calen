@@ -173,6 +173,8 @@ pub struct Editor {
     pub end_date: String,
     pub end_time: String,
     pub alert: AlertChoice,
+    /// What the event had when opened; `None` for a new event.
+    pub alert_original: Option<AlertChoice>,
     pub repeat: RepeatChoice,
     pub repeat_original: RepeatChoice,
     pub color: Option<String>,
@@ -199,6 +201,7 @@ impl Editor {
         let (s, e) = (target.occ_start, target.occ_end);
         let end_shown = if all_day { e - Duration::days(1) } else { e };
         let repeat = RepeatChoice::from_rule(ev.rrule.as_deref());
+        let alert = ev.alarms.first().map(|m| AlertChoice::Minutes(*m)).unwrap_or(AlertChoice::None);
         Editor {
             original_cal: Some(cal.id.clone()),
             calendar: cal,
@@ -212,7 +215,8 @@ impl Editor {
             start_time: fmt_time_input(s, h24),
             end_date: fmt_date(end_shown.date_naive()),
             end_time: fmt_time_input(e, h24),
-            alert: ev.alarms.first().map(|m| AlertChoice::Minutes(*m)).unwrap_or(AlertChoice::None),
+            alert,
+            alert_original: Some(alert),
             repeat_original: repeat.clone(),
             repeat,
             color: ev.color.clone(),
@@ -247,6 +251,7 @@ impl Editor {
             end_date: fmt_date(end_shown.date_naive()),
             end_time: fmt_time_input(e, h24),
             alert: alert.map(AlertChoice::Minutes).unwrap_or(AlertChoice::None),
+            alert_original: None,
             repeat: RepeatChoice::Never,
             repeat_original: RepeatChoice::Never,
             color: None,
@@ -323,10 +328,11 @@ impl Editor {
             images,
             start,
             end,
-            alarms: match self.alert {
+            // Only the first alarm is shown, so leave them all alone unless it was changed.
+            alarms: (self.alert_original != Some(self.alert)).then(|| match self.alert {
                 AlertChoice::None => vec![],
                 AlertChoice::Minutes(m) => vec![m],
-            },
+            }),
             rrule: (self.repeat != self.repeat_original).then(|| self.repeat.rule()),
             color: self.color.clone(),
             geo,
